@@ -62,19 +62,39 @@ JNIEXPORT jstring JNICALL
 Java_com_yasar_uydutv_MainActivity_tune(JNIEnv *env, jclass cls,
         jint frequency, jint symbolRate, jboolean horizontal)
 {
-    char out[256];
+    char line[256];
     usb_dvbs2_engine_status status;
 
-    int result = usb_dvbs2_engine_tune_rf((uint32_t)frequency,
-            (uint32_t)symbolRate, horizontal ? 1 : 0, 0);
+    pthread_mutex_lock(&lock);
+    text[0] = '\0';
+    pthread_mutex_unlock(&lock);
 
-    sleep(3);
-    usb_dvbs2_engine_get_status(&status);
+    snprintf(line, sizeof(line), "Frekans: %d %s %d\n",
+            (int)frequency, horizontal ? "H" : "V", (int)symbolRate);
+    add_line(line);
 
-    snprintf(out, sizeof(out),
-            "Frekans: %d %s %d\n%s\nSinyal kalitesi (SNR): %.1f dB",
-            (int)frequency, horizontal ? "H" : "V", (int)symbolRate,
-            result == 0 ? "KILITLENDI!" : "Sinyal yok.",
-            status.snr_x100 / 100.0);
-    return (*env)->NewStringUTF(env, out);
+    /* 0 = anahtarsiz, 1-4 = DiSEqC girisleri */
+    int result = -1;
+    for (int port = 0; port <= 4 && result != 0; port++) {
+        snprintf(line, sizeof(line), "\n--- DiSEqC %d deneniyor ---\n", port);
+        add_line(line);
+
+        result = usb_dvbs2_engine_tune_rf((uint32_t)frequency,
+                (uint32_t)symbolRate, horizontal ? 1 : 0, (uint32_t)port);
+
+        if (result == 0) {
+            usb_dvbs2_engine_get_status(&status);
+            snprintf(line, sizeof(line),
+                    "\nKILITLENDI! (DiSEqC %d)\nSinyal kalitesi: %.1f dB\n",
+                    port, status.snr_x100 / 100.0);
+            add_line(line);
+        }
+    }
+    if (result != 0)
+        add_line("\nSinyal yok.\n");
+
+    pthread_mutex_lock(&lock);
+    jstring out = (*env)->NewStringUTF(env, text);
+    pthread_mutex_unlock(&lock);
+    return out;
 }
