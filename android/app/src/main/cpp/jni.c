@@ -253,3 +253,25 @@ Java_com_yasar_uydutv_MainActivity_setChannel(JNIEnv *env, jclass cls,
     usb_dvbs2_engine_set_channel((uint16_t)service, (uint16_t)pmt,
             (uint16_t)video, (uint16_t)audio, 0x1fff, 0, 0);
 }
+
+/* Satirlar: sinyal(dB x100), baslangic, bitis, program, sonraki saat,
+ * sonraki program. Saatler UTC. */
+JNIEXPORT jbyteArray JNICALL
+Java_com_yasar_uydutv_MainActivity_getStatus(JNIEnv *env, jclass cls)
+{
+    usb_dvbs2_engine_status status;
+    usb_dvbs2_engine_get_status(&status);
+
+    char out[640];
+    int n = snprintf(out, sizeof(out), "%ld\n%s\n%s\n%s\n%s\n%s",
+            status.snr_x100, status.now_start, status.now_end,
+            status.now_title, status.next_start, status.next_title);
+    if (n < 0)
+        n = 0;
+    if ((size_t)n >= sizeof(out))
+        n = sizeof(out) - 1;
+
+    jbyteArray bytes = (*env)->NewByteArray(env, n);
+    (*env)->SetByteArrayRegion(env, bytes, 0, n, (const jbyte *)out);
+    return bytes;
+}
