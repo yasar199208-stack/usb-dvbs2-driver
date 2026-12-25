@@ -59,3 +59,5 @@ target_compile_definitions(uydutv PRIVATE _GNU_SOURCE)
 
 find_library(LOG_LIB log)
 target_link_libraries(uydutv ${LOG_LIB})
+
+target_link_options(uydutv PRIVATE "-Wl,--wrap=avl62x1_set_lnb_voltage")
