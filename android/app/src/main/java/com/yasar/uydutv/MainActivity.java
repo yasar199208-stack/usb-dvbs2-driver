@@ -21,10 +21,13 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.Tracks;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
 
@@ -55,6 +58,7 @@ public class MainActivity extends Activity {
 
     private UsbManager usbManager;
     private TextView status;
+    private TextView audioInfo;
     private Button scanButton;
     private EditText frequencyInput;
     private EditText symbolRateInput;
@@ -87,6 +91,11 @@ public class MainActivity extends Activity {
             public void onPlayerError(PlaybackException error) {
                 status.setText("Oynatma hatası: " + error.getErrorCodeName());
             }
+
+            @Override
+            public void onTracksChanged(Tracks tracks) {
+                showAudioInfo(tracks);
+            }
         });
         PlayerView playerView = new PlayerView(this);
         playerView.setPlayer(player);
@@ -114,12 +123,16 @@ public class MainActivity extends Activity {
         status.setTextSize(16);
         status.setText("Tuner'ı takıp düğmeye bas.");
 
+        audioInfo = new TextView(this);
+        audioInfo.setTextSize(16);
+
         channelList = new LinearLayout(this);
         channelList.setOrientation(LinearLayout.VERTICAL);
 
         controls.addView(button);
         controls.addView(scanButton);
         controls.addView(status);
+        controls.addView(audioInfo);
         controls.addView(channelList);
         controls.addView(label("Frekans (MHz)"));
         controls.addView(frequencyInput);
@@ -265,6 +278,7 @@ public class MainActivity extends Activity {
 
     private void play(String name, int service, int pmt, int video, int audio) {
         player.stop();
+        audioInfo.setText("");
         setChannel(service, pmt, video, audio);
         player.setMediaItem(new MediaItem.Builder()
                 .setUri("udp://127.0.0.1:5560")
@@ -273,6 +287,31 @@ public class MainActivity extends Activity {
         player.prepare();
         player.play();
         status.setText("Açılıyor: " + name);
+    }
+
+    // Sesin neden gelmedigini anlamak icin ses bicimini ekrana yazar
+    private void showAudioInfo(Tracks tracks) {
+        if (tracks.getGroups().isEmpty()) {
+            return;
+        }
+        StringBuilder info = new StringBuilder("SES BİLGİSİ:");
+        boolean found = false;
+        for (Tracks.Group group : tracks.getGroups()) {
+            if (group.getType() != C.TRACK_TYPE_AUDIO) {
+                continue;
+            }
+            for (int i = 0; i < group.length; i++) {
+                Format format = group.getTrackFormat(i);
+                found = true;
+                info.append("\n").append(format.sampleMimeType)
+                        .append(group.isTrackSupported(i) ? " - destekleniyor" : " - DESTEKLENMİYOR")
+                        .append(group.isTrackSelected(i) ? " - seçili" : " - seçili değil");
+            }
+        }
+        if (!found) {
+            info.append("\nyayında ses izi yok");
+        }
+        audioInfo.setText(info.toString());
     }
 
     private EditText numberInput(String value, String hint) {
