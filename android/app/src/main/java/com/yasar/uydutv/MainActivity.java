@@ -7,12 +7,16 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
+import android.graphics.Color;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -21,13 +25,10 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import androidx.media3.common.C;
-import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
-import androidx.media3.common.Tracks;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
@@ -59,7 +60,6 @@ public class MainActivity extends Activity {
 
     private UsbManager usbManager;
     private TextView status;
-    private TextView audioInfo;
     private Button scanButton;
     private EditText frequencyInput;
     private EditText symbolRateInput;
@@ -67,6 +67,9 @@ public class MainActivity extends Activity {
     private LinearLayout channelList;
     private ExoPlayer player;
     private boolean ready;
+    private LinearLayout root;
+    private ScrollView scroll;
+    private boolean fullScreen;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override
@@ -95,15 +98,12 @@ public class MainActivity extends Activity {
             public void onPlayerError(PlaybackException error) {
                 status.setText("Oynatma hatası: " + error.getErrorCodeName());
             }
-
-            @Override
-            public void onTracksChanged(Tracks tracks) {
-                showAudioInfo(tracks);
-            }
         });
         PlayerView playerView = new PlayerView(this);
         playerView.setPlayer(player);
         playerView.setUseController(false);
+        // Goruntuye dokununca tam ekran, tekrar dokununca liste
+        playerView.setOnClickListener(v -> setFullScreen(!fullScreen));
 
         LinearLayout controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
@@ -127,16 +127,12 @@ public class MainActivity extends Activity {
         status.setTextSize(16);
         status.setText("Tuner'ı takıp düğmeye bas.");
 
-        audioInfo = new TextView(this);
-        audioInfo.setTextSize(16);
-
         channelList = new LinearLayout(this);
         channelList.setOrientation(LinearLayout.VERTICAL);
 
         controls.addView(button);
         controls.addView(scanButton);
         controls.addView(status);
-        controls.addView(audioInfo);
         controls.addView(channelList);
         controls.addView(label("Frekans (MHz)"));
         controls.addView(frequencyInput);
@@ -144,10 +140,10 @@ public class MainActivity extends Activity {
         controls.addView(symbolRateInput);
         controls.addView(horizontalBox);
 
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
         scroll.addView(controls);
 
-        LinearLayout root = new LinearLayout(this);
+        root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(0, 80, 0, 0);
         root.addView(playerView, new LinearLayout.LayoutParams(
@@ -282,7 +278,6 @@ public class MainActivity extends Activity {
 
     private void play(String name, int service, int pmt, int video, int audio) {
         player.stop();
-        audioInfo.setText("");
         setChannel(service, pmt, video, audio);
         player.setMediaItem(new MediaItem.Builder()
                 .setUri("udp://127.0.0.1:5560")
@@ -293,29 +288,37 @@ public class MainActivity extends Activity {
         status.setText("Açılıyor: " + name);
     }
 
-    // Sesin neden gelmedigini anlamak icin ses bicimini ekrana yazar
-    private void showAudioInfo(Tracks tracks) {
-        if (tracks.getGroups().isEmpty()) {
-            return;
-        }
-        StringBuilder info = new StringBuilder("SES BİLGİSİ:");
-        boolean found = false;
-        for (Tracks.Group group : tracks.getGroups()) {
-            if (group.getType() != C.TRACK_TYPE_AUDIO) {
-                continue;
+    private void setFullScreen(boolean full) {
+        fullScreen = full;
+        scroll.setVisibility(full ? View.GONE : View.VISIBLE);
+        root.setPadding(0, full ? 0 : 80, 0, 0);
+        root.setBackgroundColor(full ? Color.BLACK : Color.TRANSPARENT);
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController bars = getWindow().getInsetsController();
+            if (full) {
+                bars.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                bars.hide(WindowInsets.Type.systemBars());
+            } else {
+                bars.show(WindowInsets.Type.systemBars());
             }
-            for (int i = 0; i < group.length; i++) {
-                Format format = group.getTrackFormat(i);
-                found = true;
-                info.append("\n").append(format.sampleMimeType)
-                        .append(group.isTrackSupported(i) ? " - destekleniyor" : " - DESTEKLENMİYOR")
-                        .append(group.isTrackSelected(i) ? " - seçili" : " - seçili değil");
-            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(full
+                    ? View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    : View.SYSTEM_UI_FLAG_VISIBLE);
         }
-        if (!found) {
-            info.append("\nyayında ses izi yok");
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (fullScreen) {
+            setFullScreen(false);
+        } else {
+            super.onBackPressed();
         }
-        audioInfo.setText(info.toString());
     }
 
     private EditText numberInput(String value, String hint) {
