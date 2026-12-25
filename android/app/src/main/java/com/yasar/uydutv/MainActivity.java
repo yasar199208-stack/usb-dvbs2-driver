@@ -29,6 +29,7 @@ public class MainActivity extends Activity {
     }
 
     private static native String openTuner(int fd, int vid, int pid, String directory);
+    private static native String tune(int frequency, int symbolRate, boolean horizontal);
 
     private static final String ACTION_USB = "com.yasar.uydutv.USB_PERMISSION";
     private static final int VENDOR_ID = 0x048D;
@@ -39,6 +40,8 @@ public class MainActivity extends Activity {
 
     private UsbManager usbManager;
     private TextView status;
+    private Button signalButton;
+    private boolean ready;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override
@@ -64,11 +67,16 @@ public class MainActivity extends Activity {
         button.setText("Tuner'ı Hazırla");
         button.setOnClickListener(v -> start());
 
+        signalButton = new Button(this);
+        signalButton.setText("Sinyal Testi (Türksat)");
+        signalButton.setOnClickListener(v -> testSignal());
+
         status = new TextView(this);
         status.setTextSize(16);
         status.setText("Tuner'ı takıp düğmeye bas.");
 
         layout.addView(button);
+        layout.addView(signalButton);
         layout.addView(status);
 
         ScrollView scroll = new ScrollView(this);
@@ -130,7 +138,29 @@ public class MainActivity extends Activity {
 
         new Thread(() -> {
             String result = openTuner(fd, VENDOR_ID, PRODUCT_ID, directory);
-            runOnUiThread(() -> status.setText(result));
+            runOnUiThread(() -> {
+                ready = result.contains("TUNER HAZIR");
+                status.setText(result);
+            });
+        }).start();
+    }
+
+    private void testSignal() {
+        if (!ready) {
+            status.setText("Önce 'Tuner'ı Hazırla' düğmesine bas ve bitmesini bekle.");
+            return;
+        }
+
+        signalButton.setEnabled(false);
+        status.setText("Sinyal aranıyor, bekle...");
+
+        new Thread(() -> {
+            // Turksat 42E: 11794 V 30000
+            String result = tune(11794, 30000, false);
+            runOnUiThread(() -> {
+                status.setText(result);
+                signalButton.setEnabled(true);
+            });
         }).start();
     }
 
