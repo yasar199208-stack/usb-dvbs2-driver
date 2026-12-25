@@ -15,6 +15,7 @@
 #include "usb_backend.h"
 #include "usb_dvbs2_engine.h"
 #include "avl62x1.h"
+#include "it9300.h"
 #include "ts_services.h"
 
 #define UDP_PORT 5560
@@ -38,17 +39,59 @@ static void on_stage(int percent, const char *stage)
     add_line(line);
 }
 
-/* Surucunun gerilim fonksiyonunun yerine gecer (CMakeLists: --wrap).
- * Simdilik surucuyle ayni; dikey (13 V) sorunu cozulunce burasi degisecek. */
+/* Dikey (13 V) icin denenecek yontemler.
+ * 0-2: demodulatorun iki kontrol yazmaci. 3 ve sonrasi: koprunun bos
+ * bacaklari. GPIO1, GPIO2 (reset) ve GPIO5 (tuner beslemesi) kullanilmaz. */
+static const int free_pins[] = {2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+#define PIN_COUNT ((int)(sizeof(free_pins) / sizeof(free_pins[0])))
+#define VERTICAL_COUNT (3 + 2 * PIN_COUNT)
+
+static volatile int vertical_method;
+static int driven_pin = -1;
+
+/* Surucunun gerilim fonksiyonunun yerine gecer (CMakeLists: --wrap) */
 int __wrap_avl62x1_set_lnb_voltage(it9300 *bridge, uint8_t addr,
         unsigned volts)
 {
+    /* onceki denemede surulen bacagi serbest birak (giris yap) */
+    if (driven_pin >= 0) {
+        uint8_t level;
+        it9300_gpio_read(bridge, driven_pin, &level);
+        driven_pin = -1;
+    }
+
     uint32_t enable = volts ? 1 : 0;
     uint32_t select = volts == 18 ? 1 : 0;
+    int method = vertical_method;
+    if (volts == 13) {
+        if (method == 1) {
+            enable = 0;
+        } else if (method == 2) {
+            enable = 0;
+            select = 1;
+        } else if (method >= 3 && method < VERTICAL_COUNT) {
+            driven_pin = free_pins[(method - 3) / 2];
+            it9300_gpio_set(bridge, driven_pin, (method - 3) % 2 == 0);
+        }
+    }
+
     int rc = avl62x1_write32(bridge, addr, 0x12000cu, enable);
     if (rc != 0)
         return rc;
     return avl62x1_write32(bridge, addr, 0x120008u, select);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_yasar_uydutv_MainActivity_verticalCount(JNIEnv *env, jclass cls)
+{
+    return VERTICAL_COUNT;
+}
+
+JNIEXPORT void JNICALL
+Java_com_yasar_uydutv_MainActivity_setVertical(JNIEnv *env, jclass cls,
+        jint method)
+{
+    vertical_method = method;
 }
 
 JNIEXPORT jstring JNICALL
