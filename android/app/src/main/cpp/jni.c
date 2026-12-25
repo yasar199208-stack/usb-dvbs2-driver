@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -144,32 +145,54 @@ static long capture(const char *path, long duration_ms)
     return total;
 }
 
-/* Her satir: servis|pmt|video|ses|isim */
-JNIEXPORT jbyteArray JNICALL
-Java_com_yasar_uydutv_MainActivity_scan(JNIEnv *env, jclass cls)
+/* Listeye bir satir ekler; sigmazsa eklemez */
+static void append(char *list, size_t size, size_t *used,
+        const char *format, ...)
 {
-    static char list[16384];
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(list + *used, size - *used, format, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= size - *used) {
+        list[*used] = '\0';
+        return;
+    }
+    *used += (size_t)n;
+}
+
+/* Satirlar:
+ *   T|frekans|sembol|H-V              uydunun yayinladigi frekans listesi
+ *   C|servis|pmt|video|ses|isim       bu frekanstaki sifresiz TV kanali */
+JNIEXPORT jbyteArray JNICALL
+Java_com_yasar_uydutv_MainActivity_scan(JNIEnv *env, jclass cls,
+        jint seconds)
+{
+    static char list[32768];
     size_t used = 0;
     list[0] = '\0';
 
     /* servis 0 = filtre yok, yayinin tamami gelir */
     usb_dvbs2_engine_set_channel(0, 0x1fff, 0x1fff, 0x1fff, 0x1fff, 0, 0);
 
-    long size = capture("scan.ts", 5000);
+    long size = capture("scan.ts", seconds * 1000L);
     dtv_ts_scan_result *result = calloc(1, sizeof(*result));
-    if (size > 0 && result && dtv_ts_scan_file("scan.ts", result) == 0) {
+    if (size > 0 && result) {
+        dtv_ts_scan_file("scan.ts", result);
+        for (size_t i = 0; i < result->network_tp_count; i++) {
+            const dtv_ts_network_tp *t = &result->network_tps[i];
+            /* sadece 42.0 Dogu (Turksat) */
+            if (t->orbital_tenths != 420 || !t->east)
+                continue;
+            append(list, sizeof(list), &used, "T|%u|%u|%c\n",
+                    t->frequency_mhz, t->symbol_rate_ksps, t->polarization);
+        }
         for (size_t i = 0; i < result->service_count; i++) {
             const dtv_ts_service *s = &result->services[i];
             if (!s->on_this_transport || !s->has_video || s->scrambled)
                 continue;
-            int n = snprintf(list + used, sizeof(list) - used,
-                    "%u|%u|%u|%u|%s\n", s->service_id, s->pmt_pid,
-                    s->video_pid, s->audio_pid, s->name);
-            if (n < 0 || (size_t)n >= sizeof(list) - used) {
-                list[used] = '\0';
-                break;
-            }
-            used += (size_t)n;
+            append(list, sizeof(list), &used, "C|%u|%u|%u|%u|%s\n",
+                    s->service_id, s->pmt_pid, s->video_pid,
+                    s->audio_pid, s->name);
         }
     }
     free(result);
