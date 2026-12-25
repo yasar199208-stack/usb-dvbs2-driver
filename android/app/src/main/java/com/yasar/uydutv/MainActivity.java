@@ -16,11 +16,26 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+
 public class MainActivity extends Activity {
+
+    static {
+        System.loadLibrary("uydutv");
+    }
+
+    private static native String openTuner(int fd, int vid, int pid, String directory);
 
     private static final String ACTION_USB = "com.yasar.uydutv.USB_PERMISSION";
     private static final int VENDOR_ID = 0x048D;
     private static final int PRODUCT_ID = 0xF036;
+
+    // Uygulama acik kaldikca baglanti da acik kalmali
+    private static UsbDeviceConnection connection;
 
     private UsbManager usbManager;
     private TextView status;
@@ -29,7 +44,7 @@ public class MainActivity extends Activity {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
-                check();
+                start();
             } else {
                 status.setText("USB izni verilmedi.");
             }
@@ -46,11 +61,11 @@ public class MainActivity extends Activity {
         layout.setPadding(40, 80, 40, 40);
 
         Button button = new Button(this);
-        button.setText("Tuner'ı Ara");
-        button.setOnClickListener(v -> check());
+        button.setText("Tuner'ı Hazırla");
+        button.setOnClickListener(v -> start());
 
         status = new TextView(this);
-        status.setTextSize(18);
+        status.setTextSize(16);
         status.setText("Tuner'ı takıp düğmeye bas.");
 
         layout.addView(button);
@@ -68,41 +83,68 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void check() {
-        StringBuilder text = new StringBuilder();
+    private void start() {
+        if (connection != null) {
+            status.setText("Tuner zaten açıldı. Tekrar denemek için uygulamayı tamamen kapat.");
+            return;
+        }
 
+        UsbDevice tuner = null;
         for (UsbDevice device : usbManager.getDeviceList().values()) {
-            text.append(String.format("Cihaz: %04X:%04X\n",
-                    device.getVendorId(), device.getProductId()));
-
-            if (device.getVendorId() != VENDOR_ID || device.getProductId() != PRODUCT_ID) {
-                continue;
+            if (device.getVendorId() == VENDOR_ID && device.getProductId() == PRODUCT_ID) {
+                tuner = device;
             }
-
-            if (!usbManager.hasPermission(device)) {
-                Intent intent = new Intent(ACTION_USB).setPackage(getPackageName());
-                int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
-                usbManager.requestPermission(device,
-                        PendingIntent.getBroadcast(this, 0, intent, flags));
-                text.append("İzin isteniyor...\n");
-                continue;
-            }
-
-            UsbDeviceConnection connection = usbManager.openDevice(device);
-            if (connection == null) {
-                text.append("Tuner bulundu ama açılamadı.\n");
-                continue;
-            }
-
-            text.append("TUNER AÇILDI!\n");
-            text.append("Arayüz sayısı: ").append(device.getInterfaceCount()).append("\n");
-            connection.close();
         }
 
-        if (text.length() == 0) {
-            text.append("Hiç USB cihazı görünmüyor.");
+        if (tuner == null) {
+            status.setText("Tuner görünmüyor. 12V adaptörü ve OTG'yi kontrol et.");
+            return;
         }
-        status.setText(text.toString());
+
+        if (!usbManager.hasPermission(tuner)) {
+            Intent intent = new Intent(ACTION_USB).setPackage(getPackageName());
+            int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+            usbManager.requestPermission(tuner,
+                    PendingIntent.getBroadcast(this, 0, intent, flags));
+            status.setText("İzin isteniyor...");
+            return;
+        }
+
+        try {
+            copyFirmware("hiremco-it9303.fw");
+            copyFirmware("hiremco-avl62x1.fw");
+        } catch (IOException e) {
+            status.setText("Firmware kopyalanamadı: " + e.getMessage());
+            return;
+        }
+
+        connection = usbManager.openDevice(tuner);
+        if (connection == null) {
+            status.setText("Tuner açılamadı.");
+            return;
+        }
+
+        status.setText("Tuner hazırlanıyor, bekle...");
+        int fd = connection.getFileDescriptor();
+        String directory = getFilesDir().getAbsolutePath();
+
+        new Thread(() -> {
+            String result = openTuner(fd, VENDOR_ID, PRODUCT_ID, directory);
+            runOnUiThread(() -> status.setText(result));
+        }).start();
+    }
+
+    private void copyFirmware(String name) throws IOException {
+        File folder = new File(getFilesDir(), "firmware");
+        folder.mkdirs();
+        try (InputStream in = getAssets().open(name);
+             OutputStream out = new FileOutputStream(new File(folder, name))) {
+            byte[] buffer = new byte[4096];
+            int length;
+            while ((length = in.read(buffer)) > 0) {
+                out.write(buffer, 0, length);
+            }
+        }
     }
 
     @Override
