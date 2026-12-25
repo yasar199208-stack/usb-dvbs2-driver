@@ -18,6 +18,20 @@ android {
         }
     }
 
+    // Her derleme ayni anahtarla imzalanir, guncelleme eskisinin ustune kurulur
+    signingConfigs {
+        debug {
+            def key = file('sabit.p12')
+            if (key.exists()) {
+                storeFile key
+                storeType 'pkcs12'
+                storePassword 'uydutv123'
+                keyAlias 'uydu'
+                keyPassword 'uydutv123'
+            }
+        }
+    }
+
     externalNativeBuild {
         cmake {
             path 'src/main/cpp/CMakeLists.txt'
