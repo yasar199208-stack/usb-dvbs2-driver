@@ -57,3 +57,24 @@ Java_com_yasar_uydutv_MainActivity_openTuner(JNIEnv *env, jclass cls,
     pthread_mutex_unlock(&lock);
     return out;
 }
+
+JNIEXPORT jstring JNICALL
+Java_com_yasar_uydutv_MainActivity_tune(JNIEnv *env, jclass cls,
+        jint frequency, jint symbolRate, jboolean horizontal)
+{
+    char out[256];
+    usb_dvbs2_engine_status status;
+
+    int result = usb_dvbs2_engine_tune_rf((uint32_t)frequency,
+            (uint32_t)symbolRate, horizontal ? 1 : 0, 0);
+
+    sleep(3);
+    usb_dvbs2_engine_get_status(&status);
+
+    snprintf(out, sizeof(out),
+            "Frekans: %d %s %d\n%s\nSinyal kalitesi (SNR): %.1f dB",
+            (int)frequency, horizontal ? "H" : "V", (int)symbolRate,
+            result == 0 ? "KILITLENDI!" : "Sinyal yok.",
+            status.snr_x100 / 100.0);
+    return (*env)->NewStringUTF(env, out);
+}
