@@ -11,7 +11,10 @@ import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.InputType;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -41,6 +44,9 @@ public class MainActivity extends Activity {
     private UsbManager usbManager;
     private TextView status;
     private Button signalButton;
+    private EditText frequencyInput;
+    private EditText symbolRateInput;
+    private CheckBox horizontalBox;
     private boolean ready;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -71,11 +77,21 @@ public class MainActivity extends Activity {
         signalButton.setText("Sinyal Testi (Türksat)");
         signalButton.setOnClickListener(v -> testSignal());
 
+        frequencyInput = numberInput("11794", "Frekans");
+        symbolRateInput = numberInput("30000", "Sembol oranı");
+        horizontalBox = new CheckBox(this);
+        horizontalBox.setText("Yatay (H). İşaretsiz = Dikey (V)");
+
         status = new TextView(this);
         status.setTextSize(16);
         status.setText("Tuner'ı takıp düğmeye bas.");
 
         layout.addView(button);
+        layout.addView(label("Frekans (MHz)"));
+        layout.addView(frequencyInput);
+        layout.addView(label("Sembol oranı"));
+        layout.addView(symbolRateInput);
+        layout.addView(horizontalBox);
         layout.addView(signalButton);
         layout.addView(status);
 
@@ -151,17 +167,41 @@ public class MainActivity extends Activity {
             return;
         }
 
+        int frequency;
+        int symbolRate;
+        try {
+            frequency = Integer.parseInt(frequencyInput.getText().toString().trim());
+            symbolRate = Integer.parseInt(symbolRateInput.getText().toString().trim());
+        } catch (NumberFormatException e) {
+            status.setText("Frekans ve sembol oranını sayı olarak yaz.");
+            return;
+        }
+        boolean horizontal = horizontalBox.isChecked();
+
         signalButton.setEnabled(false);
         status.setText("Sinyal aranıyor, bekle...");
 
         new Thread(() -> {
-            // Turksat 42E: 11794 V 30000
-            String result = tune(11794, 30000, false);
+            String result = tune(frequency, symbolRate, horizontal);
             runOnUiThread(() -> {
                 status.setText(result);
                 signalButton.setEnabled(true);
             });
         }).start();
+    }
+
+    private EditText numberInput(String value, String hint) {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setHint(hint);
+        input.setText(value);
+        return input;
+    }
+
+    private TextView label(String text) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        return view;
     }
 
     private void copyFirmware(String name) throws IOException {
