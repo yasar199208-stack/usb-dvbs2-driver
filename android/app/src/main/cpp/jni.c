@@ -7,6 +7,7 @@
 
 #include "usb_backend.h"
 #include "usb_dvbs2_engine.h"
+#include "avl62x1.h"
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char text[8192];
@@ -25,6 +26,37 @@ static void on_stage(int percent, const char *stage)
     char line[256];
     snprintf(line, sizeof(line), "%%%d %s\n", percent, stage);
     add_line(line);
+}
+
+/* Canak gerilimini kontrol eden iki cikis */
+#define LNB_ENABLE_REG 0x12000cu
+#define LNB_SELECT_REG 0x120008u
+
+/* Dikey (13 V) icin denenecek degerler: {enable, select} */
+static const uint32_t v_modes[][2] = {
+    {0, 1}, {1, 2}, {0, 2}, {1, 0}, {0, 0}
+};
+#define V_MODE_COUNT ((int)(sizeof(v_modes) / sizeof(v_modes[0])))
+static int v_mode = 0;
+
+/* Surucunun gerilim fonksiyonunun yerine gecer (CMakeLists: --wrap) */
+int __wrap_avl62x1_set_lnb_voltage(it9300 *bridge, uint8_t addr,
+        unsigned volts)
+{
+    uint32_t enable = 0, select = 0;
+    if (volts == 18) {
+        enable = 1;
+        select = 1;
+    } else if (volts == 13) {
+        enable = v_modes[v_mode][0];
+        select = v_modes[v_mode][1];
+    } else if (volts != 0) {
+        return -1;
+    }
+    int rc = avl62x1_write32(bridge, addr, LNB_ENABLE_REG, enable);
+    if (rc != 0)
+        return rc;
+    return avl62x1_write32(bridge, addr, LNB_SELECT_REG, select);
 }
 
 JNIEXPORT jstring JNICALL
@@ -73,23 +105,36 @@ Java_com_yasar_uydutv_MainActivity_tune(JNIEnv *env, jclass cls,
             (int)frequency, horizontal ? "H" : "V", (int)symbolRate);
     add_line(line);
 
-    /* 0 = anahtarsiz, 1-4 = DiSEqC girisleri */
+    /* Yatay: tek deneme. Dikey: calisan ayar bulunana kadar dene. */
+    int tries = horizontal ? 1 : V_MODE_COUNT;
+    int first = v_mode;
     int result = -1;
-    for (int port = 0; port <= 4 && result != 0; port++) {
-        snprintf(line, sizeof(line), "\n--- DiSEqC %d deneniyor ---\n", port);
-        add_line(line);
+    for (int i = 0; i < tries && result != 0; i++) {
+        if (!horizontal) {
+            v_mode = (first + i) % V_MODE_COUNT;
+            snprintf(line, sizeof(line), "\n--- Dikey ayar %d deneniyor ---\n",
+                    v_mode + 1);
+            add_line(line);
+        }
 
         result = usb_dvbs2_engine_tune_rf((uint32_t)frequency,
-                (uint32_t)symbolRate, horizontal ? 1 : 0, (uint32_t)port);
+                (uint32_t)symbolRate, horizontal ? 1 : 0, 0);
 
         if (result == 0) {
             usb_dvbs2_engine_get_status(&status);
             snprintf(line, sizeof(line),
-                    "\nKILITLENDI! (DiSEqC %d)\nSinyal kalitesi: %.1f dB\n",
-                    port, status.snr_x100 / 100.0);
+                    "\nKILITLENDI!\nSinyal kalitesi: %.1f dB\n",
+                    status.snr_x100 / 100.0);
             add_line(line);
+            if (!horizontal) {
+                snprintf(line, sizeof(line), "Calisan dikey ayar: %d\n",
+                        v_mode + 1);
+                add_line(line);
+            }
         }
     }
+    if (!horizontal && result != 0)
+        v_mode = first;
     if (result != 0)
         add_line("\nSinyal yok.\n");
 
