@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <background>
+        <aapt:attr name="android:drawable">
+            <color android:color="#090B16" />
+        </aapt:attr>
+    </background>
+    <foreground>
+        <aapt:attr name="android:drawable">
+            <vector android:width="108dp" android:height="108dp"
+                android:viewportWidth="108" android:viewportHeight="108">
+            <group android:translateX="18" android:translateY="18" android:scaleX="0.36" android:scaleY="0.36">
+                <path android:pathData="M16,100a84,84 0 1,0 168,0a84,84 0 1,0 -168,0z" android:strokeColor="#2E00E5FF" android:strokeWidth="14" />
+                <path android:pathData="M16,100a84,84 0 1,0 168,0a84,84 0 1,0 -168,0z" android:strokeColor="#00E5FF" android:strokeWidth="4" />
+                <path android:pathData="M52,168a48,8 0 1,0 96,0a48,8 0 1,0 -96,0z" android:fillColor="#4DE91E63" />
+                <path android:pathData="M44,98a56,56 0 1,0 112,0a56,56 0 1,0 -112,0z">
+                    <aapt:attr name="android:fillColor">
+                        <gradient android:type="radial" android:centerX="83" android:centerY="76" android:gradientRadius="90">
+                            <item android:offset="0" android:color="#FF9DBB" />
+                            <item android:offset="0.45" android:color="#E91E63" />
+                            <item android:offset="1" android:color="#560027" />
+                        </gradient>
+                    </aapt:attr>
+                </path>
+                <path android:pathData="M83,70L133,98L83,126z" android:fillColor="#FFFFFF" />
+                <group android:pivotX="82" android:pivotY="66" android:rotation="-30">
+                <path android:pathData="M62,66a20,10 0 1,0 40,0a20,10 0 1,0 -40,0z" android:fillColor="#59FFFFFF" />
+                </group>
+            </group>
+            </vector>
+        </aapt:attr>
+    </foreground>
+</adaptive-icon>
