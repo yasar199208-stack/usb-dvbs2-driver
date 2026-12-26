@@ -117,6 +117,8 @@ import java.nio.charset.StandardCharsets;
 import java.text.Collator;
 import java.util.Collections;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.Comparator;
@@ -207,6 +209,7 @@ public class MainActivity extends Activity {
     private static final String VERTICAL_LINE = "#dikey=";
     private static final String FAVORITE_LINE = "#fav=";
     private static final String ALL = "Tümü";
+    private static final String COPIES = "Aynı kanallar";
     private static final String FAVORITES = "★ Favoriler";
     private static final String DEAD = "⚠ Çalışmayan";
     private static final String RADIO = "📻 Radyo";
@@ -365,6 +368,8 @@ public class MainActivity extends Activity {
     private boolean resumeOnStart;
     // Resim secilirken ekran yeniden kurulabilir
     private static String logoName;
+    // Ayni kanalin fazla kopyalari: ana listede gosterilmez
+    private final Set<Channel> copies = new HashSet<>();
     // Secili kategori sekmesi
     private static String category = ALL;
     // Kayit ve uyku zamani ekran yeniden kurulsa da surer
@@ -2014,6 +2019,181 @@ public class MainActivity extends Activity {
         });
     }
 
+    // Kopyalari tek tek dener, her kanaldan en iyisini birakir
+    private void cleanCopies() {
+        if (!ready) {
+            status.setText("Önce '⚡ Hazırla' düğmesine bas ve bitmesini bekle.");
+            return;
+        }
+        if (scanning) {
+            toast("Arama sürüyor");
+            return;
+        }
+        Set<String> out = new HashSet<>(hidden());
+        Map<String, List<Channel>> names = new LinkedHashMap<>();
+        for (Channel c : channels) {
+            if (!out.contains(c.key())) {
+                String name = c.type + "|" + copyName(c);
+                if (!names.containsKey(name)) {
+                    names.put(name, new ArrayList<>());
+                }
+                names.get(name).add(c);
+            }
+        }
+        boolean vertical = verticalWorks();
+        List<List<Channel>> doubles = new ArrayList<>();
+        Map<String, List<Channel>> carriers = new LinkedHashMap<>();
+        for (List<Channel> same : names.values()) {
+            boolean testable = same.size() > 1;
+            for (Channel c : same) {
+                testable &= vertical || !c.vertical;
+            }
+            if (!testable) {
+                continue;
+            }
+            doubles.add(same);
+            for (Channel c : same) {
+                String carrier = c.frequency + c.polarization() + c.symbolRate;
+                if (!carriers.containsKey(carrier)) {
+                    carriers.put(carrier, new ArrayList<>());
+                }
+                carriers.get(carrier).add(c);
+            }
+        }
+        if (doubles.isEmpty()) {
+            toast("Denenecek kopya kanal yok");
+            return;
+        }
+
+        scanning = true;
+        stopRequested = false;
+        stopRecording();
+        endTimeshift();
+        playRequest++;
+        player.stop();
+        currentKey = null;
+        refresh();
+        int total = carriers.size();
+
+        worker.execute(() -> {
+            // Calisan kopyalarin puani: once HD, sonra sinyal gucu
+            Map<Channel, Integer> scores = new HashMap<>();
+            int index = 0;
+            for (List<Channel> carrier : carriers.values()) {
+                if (stopRequested) {
+                    break;
+                }
+                Channel first = carrier.get(0);
+                String progress = "Kopyalar deneniyor " + (++index) + "/" + total + " ("
+                        + first.frequency + " " + first.polarization() + ")";
+                runOnUiThread(() -> status.setText(progress));
+                if (!tune(first.frequency, first.symbolRate, !first.vertical)) {
+                    continue;
+                }
+                byte[] data = findServices(4);
+                int strength = Math.max(0, snr());
+                for (Channel c : carrier) {
+                    if (c.type == 'S' || onCarrier(c, data)) {
+                        boolean hd = c.name.toLowerCase(TURKISH).matches(".*\\bhd\\b.*");
+                        scores.put(c, (hd ? 100000 : 0) + strength);
+                    }
+                }
+            }
+            runOnUiThread(() -> {
+                scanning = false;
+                if (stopRequested) {
+                    status.setText("Temizlik durduruldu, hiçbir kanal silinmedi.");
+                    return;
+                }
+                askClean(doubles, scores);
+            });
+        });
+    }
+
+    // Kanal bu yayinda gercekten var mi
+    private static boolean onCarrier(Channel c, byte[] data) {
+        for (String line : new String(data, StandardCharsets.UTF_8).split("\n")) {
+            String[] part = line.split("\\|", 6);
+            if (part.length != 6 || !part[0].equals("C")) {
+                continue;
+            }
+            if ((c.service != 0 && part[1].equals(String.valueOf(c.service)))
+                    || (c.video != 0x1FFF && part[3].equals(String.valueOf(c.video)))
+                    || (c.video == 0x1FFF && c.audio != 0x1FFF
+                            && part[4].equals(String.valueOf(c.audio)))
+                    || part[5].trim().equalsIgnoreCase(c.name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void askClean(List<List<Channel>> doubles, Map<Channel, Integer> scores) {
+        List<Channel> remove = new ArrayList<>();
+        Map<String, String> moved = new HashMap<>();
+        Set<String> winners = new LinkedHashSet<>();
+        int unsure = 0;
+        int apart = 0;
+        for (List<Channel> same : doubles) {
+            List<Channel> order = new ArrayList<>(same);
+            // En iyisi basta: calisanlar puanina gore
+            Collections.sort(order, (a, b) -> Integer.compare(
+                    scores.containsKey(b) ? scores.get(b) : -1,
+                    scores.containsKey(a) ? scores.get(a) : -1));
+            // Hicbiri calismadiysa sorun cekimde olabilir: dokunulmaz
+            if (!scores.containsKey(order.get(0))) {
+                unsure++;
+                continue;
+            }
+            winners.add(order.get(0).key());
+            // Yalniz ayni frekanstakiler silinir; digerleri ayri bolumde kalir
+            List<Channel> kept = new ArrayList<>();
+            for (Channel c : order) {
+                Channel twin = null;
+                for (Channel k : kept) {
+                    if (k.vertical == c.vertical && Math.abs(k.frequency - c.frequency) <= 3) {
+                        twin = k;
+                        break;
+                    }
+                }
+                if (twin == null) {
+                    kept.add(c);
+                } else {
+                    remove.add(c);
+                    moved.put(c.key(), twin.key());
+                }
+            }
+            apart += kept.size() - 1;
+        }
+        // Calisan en iyi kopya ana listede gosterilsin
+        preferences().edit().putString("best", String.join("\n", winners)).apply();
+        refresh();
+        String rest = apart + " kopya \"" + COPIES + "\" bölümünde kalacak."
+                + (unsure > 0 ? "\n" + unsure + " kanalda çalışan kopya bulunamadı, "
+                        + "onlara dokunulmadı." : "");
+        if (remove.isEmpty()) {
+            status.setText("Aynı frekansta kopya yok, silinen olmadı. " + rest);
+            return;
+        }
+        status.setText("Deneme bitti.");
+        confirm(remove.size() + " kopya aynı frekansta, silinecek.\n" + rest
+                + "\n\nSilinsin mi?", () -> {
+            preferences().edit().putString("beforeClean", channelText()).apply();
+            // Silinen kopya favoriyse favorilik kalan kanala gecer
+            List<String> liked = favorites();
+            for (Map.Entry<String, String> entry : moved.entrySet()) {
+                if (liked.contains(entry.getKey()) && !liked.contains(entry.getValue())) {
+                    liked.add(entry.getValue());
+                }
+            }
+            preferences().edit().putString("favorites", String.join("\n", liked)).apply();
+            channels.removeAll(remove);
+            save();
+            refresh();
+            status.setText(remove.size() + " kopya silindi, " + channels.size() + " kanal kaldı.");
+        });
+    }
+
     // Arama sonucundaki servis numaralari ("C|servis|...")
     private Set<Integer> services(byte[] data) {
         Set<Integer> found = new LinkedHashSet<>();
@@ -2932,6 +3112,15 @@ public class MainActivity extends Activity {
         if (isHidden(c)) {
             return false;
         }
+        if (category.equals(COPIES)) {
+            return copies.contains(c);
+        }
+        // Kopyalar favori, son izlenen ve calismayan disindaki listelerde gizli
+        if (copies.contains(c) && !category.equals(FAVORITES) && !category.equals(RECENT)
+                && !category.equals(DEAD)
+                && !(category.equals(ALL) && search.getText().length() > 0)) {
+            return false;
+        }
         if (category.equals(ALL)) {
             // aramada radyo ve sifreliler de bulunur
             return c.type == 0 || search.getText().length() > 0;
@@ -2957,6 +3146,56 @@ public class MainActivity extends Activity {
         return categoryOf(c.name).equals(category);
     }
 
+    // "TRT 1 HD" ile "TRT1" ayni kanal sayilir
+    private static String copyName(Channel c) {
+        return c.name.toLowerCase(TURKISH).replaceAll("\\bhd\\b", "")
+                .replaceAll("[^\\p{L}\\p{N}+]", "");
+    }
+
+    // Her kanaldan biri gorunur: favori, calisan, denemede en iyi, HD, ustteki
+    private void findCopies() {
+        copies.clear();
+        if (!preferences().getBoolean("copies", true)) {
+            return;
+        }
+        List<String> liked = favorites();
+        Set<String> broken = new HashSet<>(dead());
+        Set<String> out = new HashSet<>(hidden());
+        Set<String> winners = new HashSet<>(
+                Arrays.asList(preferences().getString("best", "").split("\n")));
+        Map<String, Channel> best = new HashMap<>();
+        Map<String, Integer> scores = new HashMap<>();
+        for (Channel c : channels) {
+            if (out.contains(c.key())) {
+                continue;
+            }
+            String name = c.type + "|" + copyName(c);
+            int score = (liked.contains(c.key()) ? 8 : 0)
+                    + (broken.contains(c.key()) ? 0 : 4)
+                    + (winners.contains(c.key()) ? 2 : 0)
+                    + (c.name.toLowerCase(TURKISH).matches(".*\\bhd\\b.*") ? 1 : 0);
+            Channel kept = best.get(name);
+            if (kept == null) {
+                best.put(name, c);
+                scores.put(name, score);
+            } else if (score > scores.get(name)) {
+                copies.add(kept);
+                best.put(name, c);
+                scores.put(name, score);
+            } else {
+                copies.add(c);
+            }
+        }
+    }
+
+    private void toggleCopies() {
+        boolean on = !preferences().getBoolean("copies", true);
+        preferences().edit().putBoolean("copies", on).apply();
+        refresh();
+        toast(on ? "Aynı kanallar ayrıldı: " + copies.size() + " kopya"
+                : "Bütün kanallar ana listede");
+    }
+
     // Kategori sekmeleri; secili olan turuncu
     private void buildTabs() {
         List<String> names = new ArrayList<>();
@@ -2964,6 +3203,7 @@ public class MainActivity extends Activity {
         names.add(FAVORITES);
         names.add(RECENT);
         names.add(DEAD);
+        names.add(COPIES);
         for (String[] group : CATEGORIES) {
             names.add(group[0]);
         }
@@ -4018,6 +4258,7 @@ public class MainActivity extends Activity {
     // Listeyi ekrana yazar (arama kutusuna gore suzer)
     private void refresh() {
         String wanted = search.getText().toString().trim().toLowerCase(TURKISH);
+        findCopies();
         shown.clear();
         for (Channel c : channels) {
             if (c.name.toLowerCase(TURKISH).contains(wanted) && inCategory(c)) {
@@ -4025,6 +4266,10 @@ public class MainActivity extends Activity {
             }
         }
         orderShown();
+        if (category.equals(COPIES)) {
+            // ayni adlilar alt alta gelsin
+            Collections.sort(shown, (a, b) -> copyName(a).compareTo(copyName(b)));
+        }
         adapter.clear();
         adapter.addAll(shown);
         adapter.notifyDataSetChanged();
@@ -4407,6 +4652,23 @@ public class MainActivity extends Activity {
             }
         });
         item(list, dialog, "🛰  Türksat listesini yükle", this::loadBuiltInList);
+        item(list, dialog, "🗂  Aynı kanalları ayır: "
+                + (preferences().getBoolean("copies", true) ? "açık" : "kapalı"),
+                this::toggleCopies);
+        item(list, dialog, "🧹  Kopyaları dene ve sil", this::cleanCopies);
+        if (!preferences().getString("beforeClean", "").isEmpty()) {
+            item(list, dialog, "↩  Silinen kopyaları geri getir",
+                    () -> confirm("Temizlikten önceki liste geri gelsin mi?", () -> {
+                        if (scanning) {
+                            toast("Önce aramayı durdur");
+                            return;
+                        }
+                        loadChannels(preferences().getString("beforeClean", ""));
+                        save();
+                        refresh();
+                        status.setText("Eski liste geri geldi.");
+                    }));
+        }
         item(list, dialog, "⭐  Favoriler başta: aç / kapat", this::toggleFavoritesFirst);
         item(list, dialog, "🗑  Tüm kanalları sil",
                 () -> confirm("Bütün kanal listesi silinsin mi?", () -> {
