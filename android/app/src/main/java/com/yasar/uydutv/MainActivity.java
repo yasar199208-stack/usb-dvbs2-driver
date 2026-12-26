@@ -60,6 +60,7 @@ import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -262,7 +263,10 @@ public class MainActivity extends Activity {
         String key() {
             // liste kanallarinda anahtar servis bulununca da degismez
             return frequency + (vertical ? "V" : "") + "|"
-                    + (listed ? "p" + video + "." + audio : String.valueOf(service));
+                    + (!listed ? String.valueOf(service)
+                    // PID yazilmadan elle eklenenler ada gore ayrilir
+                    : video == 0x1FFF && audio == 0x1FFF ? "n" + name
+                    : "p" + video + "." + audio);
         }
 
         String line() {
@@ -2547,6 +2551,89 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    // Tek kanali elle ekler; servis numarasi ilk acilista bulunur
+    private void addByHand() {
+        EditText name = input("Kanal adı", InputType.TYPE_CLASS_TEXT);
+        EditText frequency = input("Frekans (MHz), örnek 11794", InputType.TYPE_CLASS_NUMBER);
+        EditText symbolRate = input("Sembol oranı, örnek 30000", InputType.TYPE_CLASS_NUMBER);
+        CheckBox vertical = new CheckBox(this);
+        vertical.setText("Dikey (V)");
+        CheckBox radio = new CheckBox(this);
+        radio.setText("Radyo");
+        EditText video = input("Görüntü PID (bilmiyorsan boş)", InputType.TYPE_CLASS_NUMBER);
+        EditText audio = input("Ses PID (bilmiyorsan boş)", InputType.TYPE_CLASS_NUMBER);
+
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(8), dp(20), 0);
+        for (View field : new View[] {name, frequency, symbolRate, vertical, radio,
+                video, audio}) {
+            form.addView(field);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Elle kanal ekle")
+                .setView(scroll)
+                .setPositiveButton("Ekle", null)
+                .setNegativeButton("Vazgeç", null)
+                .show();
+        // hata olursa pencere kapanmasin, yazilanlar kaybolmasin
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String title = name.getText().toString().replace('|', ' ').replace('\n', ' ').trim();
+            int f = number(frequency);
+            int sr = number(symbolRate);
+            boolean isRadio = radio.isChecked();
+            int videoPid = isRadio || isBlank(video) ? 0x1FFF : number(video);
+            int audioPid = isBlank(audio) ? 0x1FFF : number(audio);
+            if (title.isEmpty()) {
+                toast("Kanal adını yaz");
+            } else if (f < 10700 || f > 12750) {
+                toast("Frekans 10700 ile 12750 arasında olmalı");
+            } else if (sr < 1000 || sr > 45000) {
+                toast("Sembol oranı 1000 ile 45000 arasında olmalı");
+            } else if (videoPid < 1 || videoPid > 0x1FFF || audioPid < 1 || audioPid > 0x1FFF) {
+                toast("PID 1 ile 8190 arasında olmalı ya da boş kalmalı");
+            } else {
+                Channel c = Channel.parse(f + (vertical.isChecked() ? "V" : "")
+                        + (isRadio ? "R" : "") + "P|" + sr + "|0|8191|" + videoPid + "|"
+                        + audioPid + "|" + title);
+                for (Channel other : channels) {
+                    if (other.key().equals(c.key())) {
+                        toast("Bu kanal zaten var: " + other.name);
+                        return;
+                    }
+                }
+                channels.add(c);
+                save();
+                refresh();
+                status.setText("Eklendi: " + title + "  •  aramaya adını yazarak bulabilirsin");
+                dialog.dismiss();
+            }
+        });
+    }
+
+    private EditText input(String hint, int type) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setInputType(type);
+        return field;
+    }
+
+    private boolean isBlank(EditText field) {
+        return field.getText().toString().trim().isEmpty();
+    }
+
+    // Sayi degilse -1
+    private int number(EditText field) {
+        try {
+            return Integer.parseInt(field.getText().toString().trim());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
     // Uydu listesinde bu frekans (birkac MHz farkla) zaten var mi?
     private boolean contains(Map<Integer, Integer> transponders, int frequency) {
         for (int known : transponders.keySet()) {
@@ -3240,6 +3327,7 @@ public class MainActivity extends Activity {
         });
         item(list, dialog, "↕  Dikey (V) testi", this::testVertical);
         item(list, dialog, "🎯  Manuel arama", this::manualSearch);
+        item(list, dialog, "➕  Elle kanal ekle", this::addByHand);
         item(list, dialog, "➕  Frekans ekle", this::newFrequency);
         item(list, dialog, "📋  Frekans listesi / sil", this::showFrequencies);
 
