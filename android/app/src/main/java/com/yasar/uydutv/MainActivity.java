@@ -168,6 +168,9 @@ public class MainActivity extends Activity {
     private static final int REQUEST_OLD_RECORD = 91;
     // Surucu yayini bu kapidan da verir; kayit buradan alinir
     private static final int RECORD_PORT = 5561;
+    private static final long WEEK = 7L * 24 * 60 * 60 * 1000;
+    // Haftalik kontrolden sonra son kanal yeniden acilir
+    private boolean resumeAfterTkgs;
     // Turksat'in kanal listesini yayinladigi frekanslar: frekans, sembol, yatay mi
     private static final int[][] TKGS_TRANSPONDERS = {
             {12380, 27500, 0}, {12423, 27500, 0}, {12423, 30000, 1}, {12458, 30000, 0}
@@ -2528,6 +2531,9 @@ public class MainActivity extends Activity {
                 } else if (ready && currentKey == null && !scanning) {
                     playLast();
                 }
+                if (ready && !channels.isEmpty()) {
+                    offerWeeklyCheck();
+                }
             });
         }).start();
     }
@@ -2924,7 +2930,25 @@ public class MainActivity extends Activity {
     }
 
     // TKGS frekanslarini sirayla dener, tabloyu okur ve onay ister
+    // Haftada bir TKGS kontrolu onerilir
+    private void offerWeeklyCheck() {
+        long now = System.currentTimeMillis();
+        if (scanning || recording || isFinishing()
+                || !preferences().getBoolean("tkgsAuto", true)
+                || now - preferences().getLong("tkgsAt", 0) < WEEK) {
+            return;
+        }
+        preferences().edit().putLong("tkgsAt", now).apply();
+        confirm("Haftalık kanal listesi kontrolü yapılsın mı? "
+                + "Yayın kısa süre durur (yaklaşık 1 dakika).", () -> {
+            resumeAfterTkgs = true;
+            startTkgs();
+        });
+    }
+
     private void startTkgs() {
+        boolean resume = resumeAfterTkgs;
+        resumeAfterTkgs = false;
         if (!ready) {
             status.setText("Önce '⚡ Hazırla' düğmesine bas ve bitmesini bekle.");
             return;
@@ -2968,13 +2992,27 @@ public class MainActivity extends Activity {
                 }
             }
             List<Channel> result = found;
+            boolean heard = locked;
             String problem = stopRequested ? "TKGS durduruldu."
                     : !locked ? "TKGS frekanslarında sinyal yok. Dikey testini kontrol et."
                     : "TKGS tablosu okunamadı.";
             runOnUiThread(() -> {
                 scanning = false;
+                if (!heard) {
+                    // sinyal yoktu: sonraki acilista yine sorulsun
+                    preferences().edit().remove("tkgsAt").apply();
+                }
+                if (resume && started) {
+                    playLast();
+                }
                 if (result.isEmpty()) {
                     status.setText(problem);
+                    return;
+                }
+                preferences().edit().putLong("tkgsAt", System.currentTimeMillis()).apply();
+                if (text(merged(result)).equals(channelText())) {
+                    status.setText("Kanal listesi güncel.");
+                    toast("Kanal listesi güncel");
                     return;
                 }
                 status.setText("TKGS: " + result.size() + " şifresiz TV kanalı bulundu.");
@@ -2985,15 +3023,13 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void applyTkgs(List<Channel> wanted) {
-        if (scanning) {
-            toast("Önce aramayı durdur");
-            return;
+    // TKGS sirasina gore yeni liste; mevcut listeye dokunmaz
+    private List<Channel> merged(List<Channel> wanted) {
+        List<Channel> left = new ArrayList<>();
+        for (Channel c : channels) {
+            left.add(Channel.parse(c.line()));
         }
-        preferences().edit().putString("beforeTkgs", channelText()).apply();
-        List<Channel> left = new ArrayList<>(channels);
         List<Channel> result = new ArrayList<>();
-        int added = 0;
         for (Channel w : wanted) {
             Channel match = null;
             for (Channel c : left) {
@@ -3003,15 +3039,37 @@ public class MainActivity extends Activity {
                     break;
                 }
             }
+            if (match == null) {
+                // Turksat listesinden gelip henuz acilmamis kanal: ada gore eslesir
+                for (Channel c : left) {
+                    if (c.listed && c.service == 0 && c.type == 0 && c.vertical == w.vertical
+                            && Math.abs(c.frequency - w.frequency) <= 3
+                            && plain(c.name).equals(plain(w.name))) {
+                        c.service = w.service;
+                        match = c;
+                        break;
+                    }
+                }
+            }
             if (match != null) {
                 left.remove(match);
                 result.add(match);
             } else {
                 result.add(w);
-                added++;
             }
         }
         result.addAll(left);
+        return result;
+    }
+
+    private void applyTkgs(List<Channel> wanted) {
+        if (scanning) {
+            toast("Önce aramayı durdur");
+            return;
+        }
+        preferences().edit().putString("beforeTkgs", channelText()).apply();
+        List<Channel> result = merged(wanted);
+        int added = result.size() - channels.size();
         channels.clear();
         channels.addAll(result);
         save();
@@ -3226,8 +3284,12 @@ public class MainActivity extends Activity {
     }
 
     private String channelText() {
+        return text(channels);
+    }
+
+    private static String text(List<Channel> list) {
         StringBuilder text = new StringBuilder();
-        for (Channel c : channels) {
+        for (Channel c : list) {
             text.append(c.line()).append('\n');
         }
         return text.toString();
@@ -3587,6 +3649,12 @@ public class MainActivity extends Activity {
 
         section(list, "TKGS");
         item(list, dialog, "🛰  TKGS ile listeyi güncelle", this::startTkgs);
+        item(list, dialog, "🔁  Haftalık kontrol: " + (preferences().getBoolean("tkgsAuto", true)
+                ? "açık" : "kapalı"), () -> {
+            boolean on = !preferences().getBoolean("tkgsAuto", true);
+            preferences().edit().putBoolean("tkgsAuto", on).apply();
+            toast(on ? "Haftalık kontrol açık" : "Haftalık kontrol kapalı");
+        });
         if (!preferences().getString("beforeTkgs", "").isEmpty()) {
             item(list, dialog, "↩  TKGS öncesi listeye dön",
                     () -> confirm("TKGS'den önceki liste geri gelsin mi?", () -> {
