@@ -75,10 +75,21 @@ int __wrap_avl62x1_set_lnb_voltage(it9300 *bridge, uint8_t addr,
         }
     }
 
-    int rc = avl62x1_write32(bridge, addr, 0x12000cu, enable);
+    /* Once besleme kesilir, gerilim secilir, sonra yeniden verilir: acikken
+     * degistirilince canak basligi eski polarizasyonda kalabiliyor. */
+    int rc = avl62x1_write32(bridge, addr, 0x12000cu, 0);
     if (rc != 0)
         return rc;
-    return avl62x1_write32(bridge, addr, 0x120008u, select);
+    usleep(150 * 1000);
+    rc = avl62x1_write32(bridge, addr, 0x120008u, select);
+    if (rc != 0 || !enable)
+        return rc;
+    rc = avl62x1_write32(bridge, addr, 0x12000cu, enable);
+    if (rc != 0)
+        return rc;
+    /* canak basliginin acilmasi icin */
+    usleep(300 * 1000);
+    return 0;
 }
 
 JNIEXPORT jint JNICALL
