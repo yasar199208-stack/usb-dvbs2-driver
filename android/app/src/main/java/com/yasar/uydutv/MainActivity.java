@@ -100,6 +100,7 @@ import java.nio.charset.StandardCharsets;
 import java.text.Collator;
 import java.util.Collections;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -255,6 +256,14 @@ public class MainActivity extends Activity {
     // Tuner isleri sirayla tek bir is parcaciginda yapilir
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
 
+    private static class Reminder {
+        long at;
+        String time;
+        String key;
+        String channel;
+        String programme;
+    }
+
     private static class Channel {
         int frequency;
         int symbolRate;
@@ -337,6 +346,9 @@ public class MainActivity extends Activity {
     // Kayit ve uyku zamani ekran yeniden kurulsa da surer
     private static volatile boolean recording;
     private static long sleepAt;
+    // Hatirlatmalar ekran yeniden kurulsa da durur
+    private static final List<Reminder> reminders = new ArrayList<>();
+    private AlertDialog reminderDialog;
     // Okunan logolar tekrar tekrar diskten okunmasin
     private final Map<String, Bitmap> logos = new HashMap<>();
 
@@ -629,6 +641,7 @@ public class MainActivity extends Activity {
         }
 
         handler.post(watch);
+        handler.post(remind);
         if (sleepAt > 0) {
             handler.postDelayed(sleep, Math.max(0, sleepAt - System.currentTimeMillis()));
         }
@@ -1167,6 +1180,126 @@ public class MainActivity extends Activity {
                 .setMessage(text.isEmpty()
                         ? "Program bilgisi henüz gelmedi ya da kanal yayınlamıyor." : text)
                 .setPositiveButton("Tamam", null)
+                .show();
+    }
+
+    // Siradaki programin baslama ani (yayindaki saat UTC)
+    private long startTime(String utc) {
+        String time = local(utc);
+        Calendar day = Calendar.getInstance();
+        day.set(Calendar.HOUR_OF_DAY, Integer.parseInt(time.substring(0, 2)));
+        day.set(Calendar.MINUTE, Integer.parseInt(time.substring(3, 5)));
+        day.set(Calendar.SECOND, 0);
+        day.set(Calendar.MILLISECOND, 0);
+        // Saat cok gerideyse program gece yarisindan sonradir
+        if (day.getTimeInMillis() < System.currentTimeMillis() - 60 * 60000L) {
+            day.add(Calendar.DAY_OF_MONTH, 1);
+        }
+        return day.getTimeInMillis();
+    }
+
+    // Acik kanaldaki siradaki program; bilgi yoksa null
+    private Reminder nextProgramme() {
+        Channel c = current();
+        if (c == null || !ready) {
+            return null;
+        }
+        String[] part = tunerStatus();
+        if (part.length < 6 || part[5].isEmpty() || part[5].startsWith("Waiting")) {
+            return null;
+        }
+        try {
+            Reminder next = new Reminder();
+            next.at = startTime(part[4]);
+            next.time = local(part[4]);
+            next.key = c.key();
+            next.channel = c.name;
+            next.programme = part[5];
+            return next;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private void showReminders() {
+        Reminder next = nextProgramme();
+        for (Reminder r : reminders) {
+            if (next != null && r.key.equals(next.key) && r.at == next.at) {
+                next = null;
+                break;
+            }
+        }
+        Reminder add = next;
+        List<String> items = new ArrayList<>();
+        if (add != null) {
+            items.add("➕  Hatırlat: " + add.time + "  " + add.programme + "  (" + add.channel + ")");
+        }
+        for (Reminder r : reminders) {
+            items.add("✖  İptal et: " + r.time + "  " + r.programme + "  (" + r.channel + ")");
+        }
+        if (items.isEmpty()) {
+            toast("Önce bir kanal aç ve program bilgisinin gelmesini bekle");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Program hatırlatma")
+                .setItems(items.toArray(new String[0]), (dialog, which) -> {
+                    if (add != null && which == 0) {
+                        reminders.add(add);
+                        toast(add.time + " için hatırlatılacak. Uygulamayı kapatma.");
+                        return;
+                    }
+                    int index = which - (add != null ? 1 : 0);
+                    if (index < reminders.size()) {
+                        reminders.remove(index);
+                        toast("Hatırlatma iptal edildi");
+                    }
+                })
+                .setNegativeButton("Kapat", null)
+                .show();
+    }
+
+    // Saati gelen hatirlatmayi on bes saniyede bir kontrol eder
+    private final Runnable remind = new Runnable() {
+        @Override
+        public void run() {
+            long now = System.currentTimeMillis();
+            // Uygulama ekranda degilse bekletilir, donunce gosterilir
+            if (started && !inPip) {
+                for (int i = 0; i < reminders.size(); i++) {
+                    Reminder r = reminders.get(i);
+                    if (r.at <= now) {
+                        reminders.remove(i);
+                        if (now - r.at < 30 * 60000L) {
+                            announce(r);
+                            break;
+                        }
+                        i--;
+                    }
+                }
+            }
+            handler.postDelayed(this, 15000);
+        }
+    };
+
+    private void announce(Reminder r) {
+        if (reminderDialog != null) {
+            reminderDialog.dismiss();
+        }
+        reminderDialog = new AlertDialog.Builder(this)
+                .setTitle("🔔 Şimdi başlıyor")
+                .setMessage(r.time + "  " + r.programme + "\n" + r.channel
+                        + (recording ? "\n\nBaşka kanala geçersen kayıt durur." : ""))
+                .setPositiveButton("İzle", (dialog, which) -> {
+                    for (Channel c : channels) {
+                        if (c.key().equals(r.key)) {
+                            play(c);
+                            return;
+                        }
+                    }
+                    toast("Kanal listede bulunamadı");
+                })
+                .setNegativeButton("Kapat", null)
                 .show();
     }
 
@@ -3694,6 +3827,7 @@ public class MainActivity extends Activity {
 
         section(list, "YAYIN");
         item(list, dialog, "📺  Program bilgisi", this::showProgramme);
+        item(list, dialog, "🔔  Program hatırlat", this::showReminders);
         item(list, dialog, "📶  Sesli çanak ayarı", this::showSignal);
         item(list, dialog, "🩺  Çalışmayan kanalları bul",
                 () -> confirm("Frekanslar tek tek denenecek, birkaç dakika sürebilir. "
@@ -4218,6 +4352,10 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(hideBanner);
         handler.removeCallbacks(hideBar);
         handler.removeCallbacks(watch);
+        handler.removeCallbacks(remind);
+        if (reminderDialog != null) {
+            reminderDialog.dismiss();
+        }
         handler.removeCallbacks(sleep);
         if (signalDialog != null) {
             signalDialog.dismiss();
