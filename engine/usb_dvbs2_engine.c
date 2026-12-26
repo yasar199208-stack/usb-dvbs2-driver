@@ -1963,6 +1963,25 @@ int usb_dvbs2_engine_tune_rf(uint32_t rf_mhz, uint32_t symbol_rate_ksps,
                                  0);
 }
 
+/* Live signal reading for dish alignment: the status values are otherwise
+ * only refreshed while tuning. Takes the tune lock so that the register reads
+ * never interleave with a retune. Returns SNR in dB x100, -10000 without a
+ * lock, -20000 when the demodulator cannot be asked. */
+int usb_dvbs2_engine_read_signal(void)
+{
+    avl62x1_signal_status st;
+    int result = -20000;
+    if (g_freq_khz == 0)
+        return result;
+    dtv_mutex_lock(&g_tune_lock);
+    if (avl62x1_get_signal_status(&g_bridge, DEMOD_ADDR, &st) == 0) {
+        result = st.locked && st.snr_db_x100 > -1000 ? st.snr_db_x100 : -10000;
+        dtv_atomic_set(&g_status_snr_x100, result);
+    }
+    dtv_mutex_unlock(&g_tune_lock);
+    return result;
+}
+
 void usb_dvbs2_engine_set_channel(uint16_t service_id, uint16_t pmt_pid,
                                   uint16_t video_pid, uint16_t audio_pid,
                                   uint16_t teletext_pid,
