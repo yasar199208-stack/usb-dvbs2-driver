@@ -246,6 +246,39 @@ Java_com_yasar_uydutv_MainActivity_scan(JNIEnv *env, jclass cls,
     return out;
 }
 
+/* Frekanstaki butun servisler (radyo dahil), "C|servis|pmt|video|ses|isim".
+ * Resmi listeden gelen kanalin servis numarasini bulmak icin. */
+JNIEXPORT jbyteArray JNICALL
+Java_com_yasar_uydutv_MainActivity_findServices(JNIEnv *env, jclass cls,
+        jint seconds)
+{
+    static char list[65536];
+    size_t used = 0;
+    list[0] = '\0';
+
+    usb_dvbs2_engine_set_channel(0, 0x1fff, 0x1fff, 0x1fff, 0x1fff, 0, 0);
+
+    long size = capture("find.ts", seconds * 1000L);
+    dtv_ts_scan_result *result = calloc(1, sizeof(*result));
+    if (size > 0 && result) {
+        dtv_ts_scan_file("find.ts", result);
+        for (size_t i = 0; i < result->service_count; i++) {
+            const dtv_ts_service *s = &result->services[i];
+            if (!s->on_this_transport || s->scrambled)
+                continue;
+            append(list, sizeof(list), &used, "C|%u|%u|%u|%u|%s\n",
+                    s->service_id, s->pmt_pid, s->video_pid,
+                    s->audio_pid, s->name);
+        }
+    }
+    free(result);
+    remove("find.ts");
+
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)used);
+    (*env)->SetByteArrayRegion(env, out, 0, (jsize)used, (const jbyte *)list);
+    return out;
+}
+
 JNIEXPORT void JNICALL
 Java_com_yasar_uydutv_MainActivity_setChannel(JNIEnv *env, jclass cls,
         jint service, jint pmt, jint video, jint audio)
