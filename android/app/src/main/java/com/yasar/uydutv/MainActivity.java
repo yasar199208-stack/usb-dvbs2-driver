@@ -36,6 +36,7 @@ import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.util.Rational;
@@ -164,6 +165,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_LOGOS = 90;
     private static final int REQUEST_LOGO = 3;
     private static final int REQUEST_RECORD = 4;
+    private static final int REQUEST_OLD_RECORD = 91;
     // Surucu yayini bu kapidan da verir; kayit buradan alinir
     private static final int RECORD_PORT = 5561;
     // Turksat'in kanal listesini yayinladigi frekanslar: frekans, sembol, yatay mi
@@ -231,6 +233,8 @@ public class MainActivity extends Activity {
     private static final int ACCENT = 0xFFFF8A00;
     private static final String LOGO_LINE = "#logo=";
     private static final String LOCK_LINE = "#kilit=";
+    private static final String HIDDEN_LINE = "#gizli=";
+    private static final String HIDDEN = "🙈 Gizli";
     private static final String[] SIZES = {"Sığdır", "Doldur (esnet)", "Yakınlaştır (kenarları kırp)"};
     private static final int TEXT = 0xFFFFFFFF;
     private static final int MUTED = 0xFF93A0C4;
@@ -311,6 +315,8 @@ public class MainActivity extends Activity {
     private PlayerView playerView;
     // Canaksiz radyo ekrani denemesi
     private boolean radioDemo;
+    // Kayit izleniyor mu (canli yayin degil)
+    private boolean playingFile;
     private AlertDialog pinDialog;
     private boolean inPip;
     private boolean started;
@@ -691,18 +697,19 @@ public class MainActivity extends Activity {
     // Listedeki bir kanal satiri: numara, isim, frekans
     private View channelRow(Channel c) {
         boolean playing = c.key().equals(currentKey);
+        boolean big = preferences().getBoolean("big", false);
 
-        TextView number = label(String.valueOf(channels.indexOf(c) + 1), 15,
+        TextView number = label(String.valueOf(channels.indexOf(c) + 1), big ? 21 : 15,
                 playing ? BACKGROUND : ACCENT);
         number.setTypeface(Typeface.DEFAULT_BOLD);
         number.setGravity(Gravity.CENTER);
         number.setBackground(box(playing ? ACCENT : BACKGROUND, ACCENT, 0));
 
-        TextView name = label(c.name, 18, playing ? ACCENT : TEXT);
+        TextView name = label(c.name, big ? 25 : 18, playing ? ACCENT : TEXT);
         name.setTypeface(Typeface.DEFAULT_BOLD);
         TextView detail = label(c.frequency + " " + c.polarization() + "  •  " + c.symbolRate
                 + (c.type == 'R' ? "  •  Radyo" : c.type == 'S' ? "  •  Şifreli" : ""),
-                12, MUTED);
+                big ? 16 : 12, MUTED);
 
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
@@ -714,8 +721,9 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(10), dp(8), dp(10), dp(8));
         row.setBackground(box(SURFACE, ACCENT, playing ? 2 : 0));
-        row.addView(number, new LinearLayout.LayoutParams(dp(44), dp(36)));
-        LinearLayout.LayoutParams badgeSize = new LinearLayout.LayoutParams(dp(46), dp(46));
+        row.addView(number, new LinearLayout.LayoutParams(dp(big ? 58 : 44), dp(big ? 46 : 36)));
+        LinearLayout.LayoutParams badgeSize =
+                new LinearLayout.LayoutParams(dp(big ? 58 : 46), dp(big ? 58 : 46));
         badgeSize.leftMargin = dp(10);
         row.addView(badge(c.name), badgeSize);
         row.addView(texts, new LinearLayout.LayoutParams(
@@ -1383,6 +1391,7 @@ public class MainActivity extends Activity {
             return;
         }
         recording = true;
+        rememberRecording(uri);
         toast("Kayıt başladı");
         new Thread(() -> {
             byte[] buffer = new byte[2048];
@@ -1404,6 +1413,136 @@ public class MainActivity extends Activity {
             String message = error == null ? "Kayıt kaydedildi" : "Kayıt hatası: " + error;
             handler.post(() -> toast(message));
         }).start();
+    }
+
+    // Kayitlarim: her satir "adres<TAB>ad", en yenisi basta
+    private List<String> recordings() {
+        List<String> lines = new ArrayList<>();
+        for (String line : preferences().getString("recordings", "").split("\n")) {
+            if (line.indexOf('\t') > 0) {
+                lines.add(line);
+            }
+        }
+        return lines;
+    }
+
+    private void saveRecordings(List<String> lines) {
+        preferences().edit().putString("recordings", String.join("\n", lines)).apply();
+    }
+
+    private void rememberRecording(Uri uri) {
+        // uygulama kapanip acilsa da dosya okunsun ve silinebilsin
+        for (int flag : new int[] {Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION}) {
+            try {
+                getContentResolver().takePersistableUriPermission(uri, flag);
+            } catch (SecurityException e) {
+                // izin kalici olmayabilir; bu acilista yine izlenir
+            }
+        }
+        String name = null;
+        try (Cursor cursor = getContentResolver().query(uri,
+                new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                name = cursor.getString(0);
+            }
+        } catch (RuntimeException e) {
+            name = null;
+        }
+        if (name == null || name.isEmpty()) {
+            name = "Kayıt";
+        }
+        List<String> lines = recordings();
+        String start = uri.toString() + "\t";
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            if (lines.get(i).startsWith(start)) {
+                lines.remove(i);
+            }
+        }
+        lines.add(0, start + name.replace('\n', ' ').replace('\t', ' '));
+        saveRecordings(lines);
+    }
+
+    private void showRecordings() {
+        List<String> lines = recordings();
+        String[] names = new String[lines.size() + 1];
+        for (int i = 0; i < lines.size(); i++) {
+            names[i] = "📼  " + lines.get(i).substring(lines.get(i).indexOf('\t') + 1);
+        }
+        names[lines.size()] = "➕  Eski kayıt dosyası ekle";
+        new AlertDialog.Builder(this)
+                .setTitle(lines.isEmpty() ? "Kayıtlarım (henüz yok)" : "Kayıtlarım")
+                .setItems(names, (dialog, which) -> {
+                    if (which < lines.size()) {
+                        recordingMenu(lines.get(which));
+                    } else {
+                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                        startActivityForResult(intent, REQUEST_OLD_RECORD);
+                    }
+                })
+                .setNegativeButton("Kapat", null)
+                .show();
+    }
+
+    private void recordingMenu(String line) {
+        int tab = line.indexOf('\t');
+        Uri uri = Uri.parse(line.substring(0, tab));
+        String name = line.substring(tab + 1);
+        String[] items = {"İzle", "Dosyayı sil", "Yalnız listeden çıkar"};
+        new AlertDialog.Builder(this)
+                .setTitle(name)
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) {
+                        playRecording(uri, name);
+                    } else if (which == 1) {
+                        confirm(name + " dosyası kalıcı olarak silinsin mi?", () -> {
+                            if (recording) {
+                                toast("Önce kaydı durdur");
+                                return;
+                            }
+                            try {
+                                if (DocumentsContract.deleteDocument(getContentResolver(), uri)) {
+                                    forgetRecording(line);
+                                    toast("Silindi");
+                                } else {
+                                    toast("Silinemedi");
+                                }
+                            } catch (IOException | RuntimeException e) {
+                                toast("Silinemedi: dosya taşınmış ya da zaten silinmiş olabilir");
+                            }
+                        });
+                    } else {
+                        forgetRecording(line);
+                    }
+                })
+                .show();
+    }
+
+    private void forgetRecording(String line) {
+        List<String> lines = recordings();
+        lines.remove(line);
+        saveRecordings(lines);
+    }
+
+    private void playRecording(Uri uri, String name) {
+        if (recording) {
+            toast("Önce kaydı durdur");
+            return;
+        }
+        radioDemo = false;
+        playRequest++;
+        player.stop();
+        currentKey = null;
+        playingFile = true;
+        refresh();
+        player.setMediaItem(new MediaItem.Builder().setUri(uri)
+                .setMimeType(MimeTypes.VIDEO_MP2T).build());
+        player.prepare();
+        player.play();
+        status.setText("Kayıt: " + name + "  •  sağa sola kaydır: 10 sn");
+        setFullScreen(true);
     }
 
     private void stopRecording() {
@@ -1881,6 +2020,9 @@ public class MainActivity extends Activity {
     protected void onStop() {
         started = false;
         if (inPip) {
+            if (playingFile && currentKey == null) {
+                player.pause();
+            }
             stopPlayback();
         }
         super.onStop();
@@ -2086,6 +2228,12 @@ public class MainActivity extends Activity {
     }
 
     private boolean inCategory(Channel c) {
+        if (category.equals(HIDDEN)) {
+            return isHidden(c);
+        }
+        if (isHidden(c)) {
+            return false;
+        }
         if (category.equals(ALL)) {
             // aramada radyo ve sifreliler de bulunur
             return c.type == 0 || search.getText().length() > 0;
@@ -2124,6 +2272,7 @@ public class MainActivity extends Activity {
         names.add(OTHER);
         names.add(RADIO);
         names.add(CODED);
+        names.add(HIDDEN);
         tabs.removeAllViews();
         for (String name : names) {
             Button tab = styledButton(name);
@@ -2191,11 +2340,64 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void toggleBigText() {
+        boolean on = !preferences().getBoolean("big", false);
+        preferences().edit().putBoolean("big", on).apply();
+        refresh();
+        toast(on ? "Büyük yazı açık" : "Büyük yazı kapalı");
+    }
+
     private void toggleFavoritesFirst() {
         boolean on = !preferences().getBoolean("favFirst", true);
         preferences().edit().putBoolean("favFirst", on).apply();
         refresh();
         toast(on ? "Favoriler listenin başında" : "Favoriler kendi sırasında");
+    }
+
+    private List<String> hidden() {
+        List<String> keys = new ArrayList<>();
+        for (String key : preferences().getString("hidden", "").split("\n")) {
+            if (!key.isEmpty()) {
+                keys.add(key);
+            }
+        }
+        return keys;
+    }
+
+    private boolean isHidden(Channel c) {
+        return hidden().contains(c.key());
+    }
+
+    private void saveHidden(List<String> keys) {
+        StringBuilder text = new StringBuilder();
+        for (String key : keys) {
+            text.append(key).append('\n');
+        }
+        preferences().edit().putString("hidden", text.toString()).apply();
+    }
+
+    private void toggleHidden(Channel c) {
+        List<String> keys = hidden();
+        boolean shownAgain = keys.remove(c.key());
+        if (!shownAgain) {
+            keys.add(c.key());
+        }
+        saveHidden(keys);
+        refresh();
+        toast(c.name + (shownAgain ? " tekrar listede" : " gizlendi  •  🙈 Gizli sekmesinde"));
+    }
+
+    private void restoreHidden(String text) {
+        List<String> keys = hidden();
+        for (String line : text.split("\n")) {
+            if (line.startsWith(HIDDEN_LINE)) {
+                String key = line.substring(HIDDEN_LINE.length()).trim();
+                if (!keys.contains(key)) {
+                    keys.add(key);
+                }
+            }
+        }
+        saveHidden(keys);
     }
 
     private List<String> favorites() {
@@ -3092,6 +3294,7 @@ public class MainActivity extends Activity {
             }
         }
         int request = ++playRequest;
+        playingFile = false;
         currentKey = c.key();
         player.stop();
         status.setText("Açılıyor: " + c.name);
@@ -3189,6 +3392,11 @@ public class MainActivity extends Activity {
 
     // Kumandada onceki / sonraki kanal
     private void step(int direction) {
+        if (playingFile && currentKey == null
+                && player.getPlaybackState() != Player.STATE_IDLE) {
+            player.seekTo(Math.max(0, player.getCurrentPosition() + direction * 10000L));
+            return;
+        }
         // Bir sekme seciliyse o sekmedeki kanallar arasinda gezilir
         List<Channel> list = shown.contains(current()) ? shown : channels;
         if (list.isEmpty()) {
@@ -3205,7 +3413,8 @@ public class MainActivity extends Activity {
         // Ok tuslari ve kaydirma kilitli kanallari atlar
         boolean radio = current() != null && current().type == 'R';
         for (int tries = 0; tries < size && (isLocked(list.get(next)) || list.get(next).type == 'S'
-                || (list == channels && !radio && list.get(next).type == 'R')); tries++) {
+                || (list == channels && !radio && list.get(next).type == 'R')
+                || (list == channels && isHidden(list.get(next)))); tries++) {
             next = (next + direction + size) % size;
         }
         Channel c = list.get(next);
@@ -3337,6 +3546,7 @@ public class MainActivity extends Activity {
         item(list, dialog, "🩺  Çalışmayan kanalları bul",
                 () -> confirm("Frekanslar tek tek denenecek, birkaç dakika sürebilir. "
                         + "Kanal silinmez. Başlansın mı?", this::checkChannels));
+        item(list, dialog, "📼  Kayıtlarım", this::showRecordings);
         item(list, dialog, recording ? "⏹  Kaydı durdur" : "⏺  Kayıt başlat", () -> {
             if (recording) {
                 stopRecording();
@@ -3434,6 +3644,7 @@ public class MainActivity extends Activity {
         section(list, "GÖRÜNTÜ");
         item(list, dialog, "📻  Radyo ekranını dene", this::tryRadioScreen);
         item(list, dialog, "🎨  Radyo görünümünü değiştir", this::nextRadioStyle);
+        item(list, dialog, "🔠  Büyük yazı: aç / kapat", this::toggleBigText);
         item(list, dialog, "↔  Görüntü boyutu", this::chooseSize);
         item(list, dialog, "🗗  Küçük pencerede izle", this::smallWindow);
         item(list, dialog, "⇄  Önceki kanala dön", this::playPrevious);
@@ -3532,7 +3743,7 @@ public class MainActivity extends Activity {
         String[] items = {
                 "İzle", "Yukarı taşı", "Aşağı taşı", "Sıra numarasına taşı",
                 "Adını değiştir", "Sil", "Logo ekle / değiştir", "Logoyu kaldır",
-                "Favorilere ekle / çıkar", "Kilitle / kilidi aç"
+                "Favorilere ekle / çıkar", "Kilitle / kilidi aç", "Gizle / göster"
         };
         new AlertDialog.Builder(this)
                 .setTitle(c.name)
@@ -3577,6 +3788,8 @@ public class MainActivity extends Activity {
                         toggleFavorite(c);
                     } else if (which == 9) {
                         toggleLock(c);
+                    } else if (which == 10) {
+                        toggleHidden(c);
                     } else {
                         confirm(c.name + " silinsin mi?", () -> {
                             channels.remove(c);
@@ -3668,6 +3881,9 @@ public class MainActivity extends Activity {
         try {
             if (request == REQUEST_RECORD) {
                 startRecording(uri);
+            } else if (request == REQUEST_OLD_RECORD) {
+                rememberRecording(uri);
+                showRecordings();
             } else if (request == REQUEST_LOGO) {
                 if (logoName != null) {
                     saveLogo(uri, logoName);
@@ -3683,6 +3899,9 @@ public class MainActivity extends Activity {
                     }
                     for (String key : locked()) {
                         text += LOCK_LINE + key + "\n";
+                    }
+                    for (String key : hidden()) {
+                        text += HIDDEN_LINE + key + "\n";
                     }
                     out.write(text.getBytes(StandardCharsets.UTF_8));
                     int count = backupLogos(out);
@@ -3710,6 +3929,7 @@ public class MainActivity extends Activity {
                 restoreVertical(text);
                 restoreFavorites(text);
                 restoreLocks(text);
+                restoreHidden(text);
                 int count = restoreLogos(text);
                 refresh();
                 status.setText(channels.size() + " kanal, " + count + " logo yüklendi.");
